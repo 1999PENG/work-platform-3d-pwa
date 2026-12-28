@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0b0f14"/>
+  <!-- platform deck -->
+  <polygon points="96,190 356,190 416,250 156,250" fill="#d4a017"/>
+  <!-- railing posts -->
+  <g stroke="#e8c766" stroke-width="14" stroke-linecap="round">
+    <line x1="120" y1="196" x2="120" y2="110"/>
+    <line x1="220" y1="196" x2="220" y2="110"/>
+    <line x1="330" y1="196" x2="330" y2="110"/>
+    <line x1="112" y1="112" x2="338" y2="112"/>
+    <line x1="116" y1="154" x2="334" y2="154"/>
+  </g>
+  <!-- legs -->
+  <g stroke="#9fb3c8" stroke-width="18" stroke-linecap="round">
+    <line x1="150" y1="250" x2="150" y2="420"/>
+    <line x1="360" y1="250" x2="360" y2="420"/>
+    <line x1="150" y1="420" x2="360" y2="330"/>
+  </g>
+  <!-- ladder -->
+  <g stroke="#e8c766" stroke-width="13" stroke-linecap="round">
+    <line x1="404" y1="250" x2="404" y2="424"/>
+    <line x1="452" y1="250" x2="452" y2="424"/>
+    <line x1="404" y1="292" x2="452" y2="292"/>
+    <line x1="404" y1="340" x2="452" y2="340"/>
+    <line x1="404" y1="388" x2="452" y2="388"/>
+  </g>
+</svg>
