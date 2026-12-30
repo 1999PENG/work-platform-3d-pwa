@@ -312,6 +312,80 @@
     #btn-board-confirm { padding: 0 16px; }
     #board-steps button { padding: 0 8px; font-size: 12.5px; }
   }
+
+  /* ===== UI 細節 CSS 層（14 項，只套現有元件；版面順序與邏輯不動） ===== */
+  :root {
+    --ui-page: #131a22; --ui-panel: #18212c; --ui-menu: rgba(22,31,41,.92);
+    --ui-tray: #0f151d; --ui-raised: rgba(255,255,255,.07); --ui-raised-solid: #222e3b;
+    --ui-gold: #b97e0e; --ui-gold-bright: #f0b429;
+    --ui-light-page: #f7fafc; --ui-light-panel: #fefefe; --ui-light-tray: #e9f1f7;
+    --ui-light-raised: rgba(255,255,255,.72);
+    --ui-shadow: 0 1px 2px -1px rgba(0,0,0,.35), 0 3px 6px -3px rgba(0,0,0,.35),
+      0 6px 12px -6px rgba(0,0,0,.35), 0 12px 24px -12px rgba(0,0,0,.35),
+      0 24px 48px -24px rgba(0,0,0,.35), 0 48px 96px -48px rgba(0,0,0,.35);
+    --ui-shadow-sm: 0 1px 2px -1px rgba(0,0,0,.28), 0 3px 6px -3px rgba(0,0,0,.28),
+      0 6px 12px -6px rgba(0,0,0,.28), 0 12px 24px -12px rgba(0,0,0,.28),
+      0 24px 48px -24px rgba(0,0,0,.28), 0 48px 96px -48px rgba(0,0,0,.28);
+  }
+  /* 深色 surface 分層不用全黑；繪圖板淺色分層不用全白 */
+  body, header, #bar { background: var(--ui-page); }
+  #panel { background: var(--ui-panel); }
+  #legend, #combo, #toast { background: var(--ui-menu); box-shadow: var(--ui-shadow); }
+  #legend { border-radius: 14px; }
+  #combo, #toast { border-radius: 12px; }
+  #board { background: var(--ui-light-page); }
+  #board-bar { background: var(--ui-light-panel); }
+  #board-status { background: var(--ui-light-tray); }
+  /* 分段托盤＋圓角同心（托盤 12 = 按鈕 8 + 間距 4）＋未選受光色 */
+  .opts { position: relative; background: var(--ui-tray); border-radius: 12px; padding: 4px; gap: 4px; }
+  .opts button { position: relative; z-index: 1; background: var(--ui-raised); border-radius: 8px; }
+  .opts button.on { background: var(--ui-gold); }
+  #board-steps { position: relative; background: var(--ui-light-tray); border-radius: 12px; padding: 4px; gap: 4px; }
+  #board-steps button { position: relative; z-index: 1; background: var(--ui-light-raised); border-radius: 8px; }
+  #board-steps button.on { background: #2f6fb2; }
+  #board-bar button { background: var(--ui-light-raised); }
+  #board-bar button.on, #btn-board-confirm { background: #14508c; }
+  /* 出圖面板（JS 動態建立，選擇器加 body 提高優先序） */
+  body #draw-panel #draw-box { background: var(--ui-panel); border-radius: 16px; box-shadow: var(--ui-shadow); }
+  body #draw-panel .draw-btns { position: relative; }
+  body #draw-panel .draw-btns button { position: relative; z-index: 1; background: var(--ui-raised); border-radius: 8px; }
+  body #draw-panel .draw-btns button.on { background: var(--ui-gold-bright); }
+  /* 一般按鈕受光色＋六層陰影（卡片/浮層，不逐列加） */
+  #bar button, #btn-close-panel { position: relative; background: var(--ui-raised); box-shadow: var(--ui-shadow-sm); }
+  #bar button.on { background: var(--ui-gold); }
+  #btn-panel, #btn-close-legend, .board-open-btn, .dims-ro { position: relative; box-shadow: var(--ui-shadow-sm); }
+  .dims-ro { background: var(--ui-tray); }
+  /* 指示片滑動 280ms（JS 量測絕對定位；量測失敗退回原選中底色） */
+  .ui-ind-pill {
+    position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none;
+    border-radius: 8px; opacity: 0;
+    transition: transform 280ms ease, width 280ms ease, height 280ms ease, opacity 160ms ease;
+  }
+  .opts .ui-ind-pill { background: var(--ui-gold); }
+  #board-steps .ui-ind-pill { background: #2f6fb2; }
+  body #draw-panel .draw-btns .ui-ind-pill { background: var(--ui-gold-bright); }
+  body.ui-ind .opts:not(.ui-ind-fail) button.on,
+  body.ui-ind #board-steps:not(.ui-ind-fail) button.on,
+  body.ui-ind #draw-panel .draw-btns:not(.ui-ind-fail) button.on { background: transparent; }
+  @media (prefers-reduced-motion: reduce) { .ui-ind-pill { transition: none; } }
+  /* 觸控區 44px 視覺不放大；每個目標必須 position:relative（含 .dims-ro），
+     否則 ::after 會蓋全畫面。步驟列間距不足收 42 避免重疊誤觸。 */
+  .opts button::after, #bar button::after, #board-bar button::after,
+  #btn-close-panel::after, #btn-close-legend::after, #btn-panel::after,
+  .board-open-btn::after, .dims-ro::after, .info-btn::after,
+  body #draw-panel .draw-btns button::after {
+    content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2));
+  }
+  #board-steps button::after { content: ""; position: absolute; inset: min(0px, calc((100% - 42px) / 2)); }
+  .info-btn { position: relative; }
+  .info-btn::after { inset: -10px; }
+  /* squircle 連續曲率圓角，不支援退回一般圓角 */
+  @supports (corner-shape: squircle) {
+    .opts, #board-steps, #legend, #combo, #toast,
+    body #draw-panel #draw-box { corner-shape: squircle; }
+    .opts button, #board-steps button, #bar button, #btn-close-panel,
+    body #draw-panel .draw-btns button, .ui-ind-pill { corner-shape: squircle; }
+  }
 </style>
 </head>
 <body>
@@ -9496,6 +9570,65 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(function () {});
   });
 }
+</script>
+<script>
+/* UI 細節：分段指示片滑動（.opts 各群組／繪圖板步驟／出圖 A/B）。
+   JS 量測絕對定位；量測失敗加 ui-ind-fail 退回原選中底色。 */
+(function () {
+  'use strict';
+  var groups = [];
+  function isDraw(c) { return c.classList && c.classList.contains('draw-btns'); }
+  function selected(c) {
+    if (isDraw(c)) return c.querySelector('#draw-A.on, #draw-B.on');
+    return c.querySelector('button.on');
+  }
+  function ensure(c) {
+    for (var i = 0; i < groups.length; i++) if (groups[i].c === c) return groups[i];
+    var pill = document.createElement('span');
+    pill.className = 'ui-ind-pill';
+    pill.setAttribute('aria-hidden', 'true');
+    c.insertBefore(pill, c.firstChild);
+    var g = { c: c, pill: pill };
+    groups.push(g);
+    if (window.ResizeObserver) new ResizeObserver(schedule).observe(c);
+    return g;
+  }
+  function scan() {
+    document.querySelectorAll('.opts, #board-steps, .draw-btns').forEach(ensure);
+  }
+  function update() {
+    scan();
+    var anyOk = false;
+    groups.forEach(function (g) {
+      var btn = selected(g.c);
+      if (!btn || !btn.offsetWidth || !btn.offsetHeight) {
+        g.pill.style.opacity = '0';
+        g.c.classList.add('ui-ind-fail');
+        return;
+      }
+      g.c.classList.remove('ui-ind-fail');
+      g.pill.style.width = btn.offsetWidth + 'px';
+      g.pill.style.height = btn.offsetHeight + 'px';
+      g.pill.style.transform = 'translate(' + btn.offsetLeft + 'px,' + btn.offsetTop + 'px)';
+      g.pill.style.opacity = '1';
+      anyOk = true;
+    });
+    document.body.classList.toggle('ui-ind', anyOk);
+  }
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(function () { queued = false; update(); });
+  }
+  new MutationObserver(schedule).observe(document.body, {
+    attributes: true, attributeFilter: ['class'], childList: true, subtree: true
+  });
+  window.addEventListener('resize', schedule);
+  schedule();
+  setTimeout(schedule, 300);
+  setTimeout(schedule, 1200);
+})();
 </script>
 </body>
 </html>
