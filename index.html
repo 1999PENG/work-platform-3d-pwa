@@ -473,6 +473,7 @@
     <button type="button" id="btn-person" class="on" aria-pressed="true">人物比例</button>
     <button type="button" id="btn-spin" aria-pressed="false">自動旋轉</button>
     <button type="button" id="btn-legend" aria-pressed="false">材料清單</button>
+    <button type="button" id="btn-draw">出圖</button>
   </nav>
 </div>
 
@@ -5439,6 +5440,46 @@
       '<td colspan="3"></td><td>' + money(matSec.sub + wageSec.sub) + '</td></tr>' +
       '</tbody></table>';
 
+    /* 出圖資料快照：與 3D 生成、材料清單同一份資料 */
+    (function () {
+      var posts = [], postLabel = '支柱';
+      if (supMode === 'legs' || supMode === 'brace' || supMode === 'extlegs') {
+        posts = computeLegs(fp.poly, p.openings, p.manualPosts,
+          (p.type === 'extension' && supMode === 'extlegs') ? p.wallEdge : -1)
+          .map(function (q) { return { x: q.x, z: q.z }; });
+        postLabel = '支柱（角柱＋中間柱）';
+      } else if (supMode === 'wheels') {
+        posts = computeWheelPts(fp.poly, SPs);
+        postLabel = '萬向輪組';
+      } else {
+        var we = edgeList(fp.poly)[p.wallEdge];
+        if (we) {
+          posts = autoBracketTs(we.len).map(function (t) {
+            return { x: we.a.x + we.ux * t, z: we.a.z + we.uz * t };
+          });
+        }
+        postLabel = '壁掛托臂';
+      }
+      window.__drawData = {
+        typeName: TYPES[p.type].name, shapeName: SHAPES[p.shape].name,
+        L: p.L, W: p.W, H: p.H, rail: p.rail, railCount: p.railCount,
+        angle: p.angle, supMode: supMode, area: area,
+        poly: fp.poly, hole: fp.hole, posts: posts, postLabel: postLabel,
+        openings: SPs.map(function (sp) {
+          return { x: sp.x, z: sp.z, ux: sp.ux, uz: sp.uz, outward: sp.outward,
+            edge: sp.edge, t: sp.t, w: sp.w, stair: sp.stair,
+            stairName: STAIRS[sp.stair].name, side: sp.side,
+            sideName: STAIR_SIDES[sp.side], cage: ladderCageOn(sp.stair, p.H) };
+        }),
+        cageN: cageN, matRows: matRows, wageRows: wageRows,
+        matSub: matSec.sub, wageSub: wageSec.sub
+      };
+      window.__drawShot = function () {
+        renderer.render(scene, camera);
+        return renderer.domElement.toDataURL('image/png');
+      };
+    })();
+
     var spanX = p.L + 1.7 + Math.abs(SP.outward[0]) * stairRun;
     var spanZ = p.W + extraBack + 0.9 + Math.abs(SP.outward[1]) * stairRun;
     var spanY = extraTop + 0.5;
@@ -8607,6 +8648,847 @@
   if (document.readyState === 'complete') requestAnimationFrame(init);
   else window.addEventListener('load', function () { requestAnimationFrame(init); });
 })();
+</script>
+<script>
+/* 工作平台出圖模組：A 工程圖版／B 簡報版，資料共用 build() 快照 window.__drawData */
+(function () {
+  'use strict';
+  var style = 'A';
+  try { style = localStorage.getItem('platform3d-draw-style') === 'B' ? 'B' : 'A'; } catch (e) {}
+  var panel, canvas, ctx, shotImg = null;
+
+  function D() { return window.__drawData; }
+  function mm(v) { return Math.round(v * 1000).toLocaleString('en-US'); }
+  function fmt(v, n) { return Number(v).toFixed(n == null ? 2 : n); }
+  function money(n) { return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+
+  function buildPanel() {
+    if (panel) return;
+    var css = document.createElement('style');
+    css.textContent =
+      '#draw-panel{position:fixed;inset:0;z-index:80;background:rgba(10,15,20,.72);display:none;align-items:center;justify-content:center;padding:14px;padding-bottom:calc(14px + var(--standalone-bottom,0px));box-sizing:border-box}' +
+      '#draw-panel.open{display:flex}' +
+      '#draw-box{background:#141a21;border:1px solid #2a343f;border-radius:12px;max-width:1060px;width:100%;max-height:100%;overflow:auto;padding:14px;box-sizing:border-box}' +
+      '#draw-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}' +
+      '#draw-head h2{color:#f0b429;font-size:17px;margin:0}' +
+      '.draw-btns{display:flex;flex-wrap:wrap;gap:8px}' +
+      '.draw-btns button{background:#1d2733;color:#e8eef4;border:1px solid #3a4756;border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer;min-height:44px}' +
+      '.draw-btns button.on{background:#f0b429;color:#141a21;border-color:#f0b429;font-weight:700}' +
+      '#draw-canvas{width:100%;height:auto;display:block;background:#fff;border-radius:6px}' +
+      '#draw-note{color:#9fb0c0;font-size:12px;margin:8px 0 0}';
+    document.head.appendChild(css);
+    panel = document.createElement('div');
+    panel.id = 'draw-panel';
+    panel.innerHTML =
+      '<div id="draw-box"><div id="draw-head"><h2>出圖</h2><div class="draw-btns">' +
+      '<button type="button" id="draw-A">A 工程圖版</button>' +
+      '<button type="button" id="draw-B">B 簡報版</button>' +
+      '<button type="button" id="draw-pdf">下載 PDF</button>' +
+      '<button type="button" id="draw-dxf">下載 DXF</button>' +
+      '<button type="button" id="draw-xlsx">下載 Excel 材料表</button>' +
+      '<button type="button" id="draw-close">✕ 關閉</button></div></div>' +
+      '<canvas id="draw-canvas" width="1600" height="1131"></canvas>' +
+      '<p id="draw-note">圖面與 3D 生成、材料清單同一份資料即時生成；乾淨版無圖框。梯子外形為示意，開口位置與寬度照目前設定；實際下料依現場與結構計算為準。</p></div>';
+    document.body.appendChild(panel);
+    canvas = panel.querySelector('#draw-canvas');
+    ctx = canvas.getContext('2d');
+    panel.querySelector('#draw-A').onclick = function () { setStyle('A'); };
+    panel.querySelector('#draw-B').onclick = function () { setStyle('B'); };
+    panel.querySelector('#draw-close').onclick = close;
+    panel.querySelector('#draw-pdf').onclick = exportPDF;
+    panel.querySelector('#draw-dxf').onclick = exportDXF;
+    panel.querySelector('#draw-xlsx').onclick = exportXLSX;
+    panel.addEventListener('click', function (e) { if (e.target === panel) close(); });
+  }
+  function setStyle(s) {
+    style = s;
+    try { localStorage.setItem('platform3d-draw-style', s); } catch (e) {}
+    render();
+  }
+  function open() {
+    buildPanel();
+    if (!D()) { alert('圖面資料尚未生成，請稍候再試。'); return; }
+    panel.classList.add('open');
+    captureShot(function () { render(); });
+    render();
+  }
+  function close() { if (panel) panel.classList.remove('open'); }
+  function captureShot(done) {
+    shotImg = null;
+    try {
+      var url = window.__drawShot && window.__drawShot();
+      if (!url) return done();
+      var img = new Image();
+      img.onload = function () { shotImg = img; done(); };
+      img.onerror = done;
+      img.src = url;
+    } catch (e) { done(); }
+  }
+
+  /* ---------- 共用幾何 ---------- */
+  function stairDepth(d, sp) {
+    if (sp.stair === 'straight') return 0.4;
+    if (sp.stair === 'inclined') return d.H / Math.tan((d.angle || 68) * Math.PI / 180);
+    if (sp.stair === 'walk') return Math.max(2, Math.ceil(d.H / 0.19)) * 0.26;
+    if (sp.stair === 'spiral') return 1.7;
+    return 0.3;
+  }
+  function specLine(d) {
+    var stairs = d.openings.length
+      ? d.openings.map(function (o) { return o.stairName; }).join('＋') : '無樓梯';
+    return d.typeName + '・' + d.shapeName + ' ' + fmt(d.L, 1) + ' × ' + fmt(d.W, 1) +
+      ' M｜平台面高 ' + fmt(d.H) + ' M｜欄杆高 ' + fmt(d.rail) + ' M｜' + stairs +
+      (d.cageN ? '｜護籠 ' + d.cageN + ' 座（直爬梯 >2M）' : '');
+  }
+
+  /* 平面圖：box={x,y,w,h} 內自動縮放；回傳座標轉換 */
+  function drawPlan(c, d, box, dark) {
+    var pad = 0.9;
+    d.openings.forEach(function (sp) { pad = Math.max(pad, stairDepth(d, sp) + 0.55); });
+    var minX = -d.L / 2 - pad, maxX = d.L / 2 + pad;
+    var minZ = -d.W / 2 - pad, maxZ = d.W / 2 + pad;
+    var s = Math.min(box.w / (maxX - minX), box.h / (maxZ - minZ));
+    var ox = box.x + (box.w - (maxX - minX) * s) / 2 - minX * s;
+    var oy = box.y + (box.h - (maxZ - minZ) * s) / 2 - minZ * s;
+    function X(v) { return ox + v * s; }
+    function Y(v) { return oy + v * s; } /* z 向下：後邊在上、前邊在下 */
+    var ink = dark ? '#e8eef4' : '#111', sub = dark ? '#9fb0c0' : '#555';
+    c.save();
+    c.strokeStyle = ink; c.fillStyle = ink; c.lineWidth = 2.4;
+    c.beginPath();
+    d.poly.forEach(function (pt, i) { i ? c.lineTo(X(pt.x), Y(pt.z)) : c.moveTo(X(pt.x), Y(pt.z)); });
+    c.closePath();
+    c.fillStyle = dark ? 'rgba(90,140,190,.35)' : 'rgba(0,0,0,.045)'; c.fill();
+    c.strokeStyle = ink; c.stroke();
+    if (d.hole) {
+      c.beginPath();
+      d.hole.forEach(function (pt, i) { i ? c.lineTo(X(pt.x), Y(pt.z)) : c.moveTo(X(pt.x), Y(pt.z)); });
+      c.closePath(); c.stroke();
+      c.font = '15px sans-serif'; c.fillStyle = sub; c.textAlign = 'center';
+      c.fillText('設備開孔', X(0), Y(0) + 5);
+    }
+    /* 欄杆內側線（內縮 140mm 示意） */
+    c.lineWidth = 1; c.strokeStyle = sub;
+    c.beginPath();
+    d.poly.forEach(function (pt, i) {
+      var vx = -pt.x, vz = -pt.z, vl = Math.hypot(vx, vz) || 1;
+      var qx = pt.x + vx / vl * 0.14, qz = pt.z + vz / vl * 0.14;
+      i ? c.lineTo(X(qx), Y(qz)) : c.moveTo(X(qx), Y(qz));
+    });
+    c.closePath(); c.stroke();
+    /* 支柱 */
+    c.strokeStyle = ink; c.lineWidth = 1.8;
+    d.posts.forEach(function (p) {
+      var r = Math.max(6, 0.09 * s);
+      c.strokeRect(X(p.x) - r, Y(p.z) - r, r * 2, r * 2);
+      c.beginPath();
+      c.moveTo(X(p.x) - r, Y(p.z) - r); c.lineTo(X(p.x) + r, Y(p.z) + r);
+      c.moveTo(X(p.x) + r, Y(p.z) - r); c.lineTo(X(p.x) - r, Y(p.z) + r);
+      c.stroke();
+    });
+    /* 開口與梯子 */
+    d.openings.forEach(function (sp, idx) {
+      var depth = stairDepth(d, sp);
+      var ax = sp.x - sp.ux * sp.w / 2, az = sp.z - sp.uz * sp.w / 2;
+      var bx = sp.x + sp.ux * sp.w / 2, bz = sp.z + sp.uz * sp.w / 2;
+      var oxv = sp.outward[0], ozv = sp.outward[1];
+      c.strokeStyle = dark ? '#f0b429' : '#111'; c.lineWidth = 2;
+      if (sp.stair === 'spiral') {
+        c.beginPath();
+        c.arc(X(sp.x + oxv * 0.85), Y(sp.z + ozv * 0.85), 0.85 * s, 0, Math.PI * 2);
+        c.stroke();
+        c.beginPath(); c.arc(X(sp.x + oxv * 0.85), Y(sp.z + ozv * 0.85), 3, 0, Math.PI * 2);
+        c.fillStyle = dark ? '#f0b429' : '#111'; c.fill();
+      } else if (sp.stair !== 'none') {
+        var cx2 = bx + oxv * depth, cz2 = bz + ozv * depth;
+        var dx2 = ax + oxv * depth, dz2 = az + ozv * depth;
+        c.beginPath();
+        c.moveTo(X(ax), Y(az)); c.lineTo(X(dx2), Y(dz2));
+        c.lineTo(X(cx2), Y(cz2)); c.lineTo(X(bx), Y(bz));
+        c.stroke();
+        var n = sp.stair === 'walk' ? Math.max(3, Math.round(d.H / 0.19))
+          : sp.stair === 'inclined' ? 6 : 4;
+        c.lineWidth = 1;
+        for (var i = 1; i < n; i++) {
+          var f = i / n;
+          c.beginPath();
+          c.moveTo(X(ax + oxv * depth * f), Y(az + ozv * depth * f));
+          c.lineTo(X(bx + oxv * depth * f), Y(bz + ozv * depth * f));
+          c.stroke();
+        }
+        if (sp.cage) { /* 護籠 D 形箍圈俯視 */
+          c.lineWidth = 2.2;
+          c.beginPath();
+          var ccx = sp.x + oxv * 0.35, ccz = sp.z + ozv * 0.35;
+          c.arc(X(ccx), Y(ccz), 0.37 * s, 0, Math.PI * 2);
+          c.stroke();
+        }
+      }
+      /* 開口缺口標記 */
+      c.strokeStyle = dark ? '#f0b429' : '#c00'; c.lineWidth = 4;
+      c.beginPath(); c.moveTo(X(ax), Y(az)); c.lineTo(X(bx), Y(bz)); c.stroke();
+      c.fillStyle = dark ? '#f0b429' : '#111';
+      c.font = 'bold 16px sans-serif'; c.textAlign = 'center';
+      var lx = sp.x + oxv * (depth + 0.32), lz = sp.z + ozv * (depth + 0.32);
+      c.fillText('開口' + (idx + 1) + ' ' + sp.stairName + (sp.cage ? '＋護籠' : '') +
+        '（' + sp.sideName + '）', X(lx), Y(lz));
+    });
+    /* 方向標示 */
+    c.fillStyle = sub; c.font = '15px sans-serif'; c.textAlign = 'center';
+    c.fillText('後邊', X(0), Y(-d.W / 2) - 34);
+    c.fillText('前邊', X(0), Y(d.W / 2) + 52);
+    c.fillText('左邊', X(-d.L / 2) - 40, Y(0));
+    c.fillText('右邊', X(d.L / 2) + 40, Y(0));
+    c.restore();
+    return { X: X, Y: Y, s: s };
+  }
+
+  function dimH(c, x1, x2, y, label, ink) {
+    c.save(); c.strokeStyle = ink; c.fillStyle = ink; c.lineWidth = 1.2;
+    c.beginPath(); c.moveTo(x1, y); c.lineTo(x2, y);
+    [x1, x2].forEach(function (x) {
+      c.moveTo(x, y - 6); c.lineTo(x, y + 6);
+    });
+    c.stroke();
+    c.font = 'bold 17px sans-serif'; c.textAlign = 'center';
+    c.fillText(label, (x1 + x2) / 2, y - 7);
+    c.restore();
+  }
+  function dimV(c, y1, y2, x, label, ink) {
+    c.save(); c.strokeStyle = ink; c.fillStyle = ink; c.lineWidth = 1.2;
+    c.beginPath(); c.moveTo(x, y1); c.lineTo(x, y2);
+    [y1, y2].forEach(function (y) { c.moveTo(x - 6, y); c.lineTo(x + 6, y); });
+    c.stroke();
+    c.font = 'bold 17px sans-serif'; c.textAlign = 'center';
+    c.save(); c.translate(x - 9, (y1 + y2) / 2); c.rotate(-Math.PI / 2);
+    c.fillText(label, 0, 0); c.restore();
+    c.restore();
+  }
+
+  /* 支柱間距＋開口位置尺寸鏈（平面圖上） */
+  function drawPlanDims(c, d, T, ink) {
+    var edges = [];
+    for (var i = 0; i < d.poly.length; i++) {
+      var a = d.poly[i], b = d.poly[(i + 1) % d.poly.length];
+      var dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz);
+      if (len < 0.05) continue;
+      edges.push({ i: i, a: a, b: b, len: len, ux: dx / len, uz: dz / len,
+        nx: dz / len, nz: -dx / len });
+    }
+    /* 法線朝外校正：中點加法線應遠離形心 */
+    var cx = 0, cz = 0;
+    d.poly.forEach(function (p) { cx += p.x; cz += p.z; });
+    cx /= d.poly.length; cz /= d.poly.length;
+    edges.forEach(function (e) {
+      var mx = (e.a.x + e.b.x) / 2, mz = (e.a.z + e.b.z) / 2;
+      if ((mx + e.nx - cx) * e.nx + (mz + e.nz - cz) * e.nz < 0) { e.nx = -e.nx; e.nz = -e.nz; }
+    });
+    c.save();
+    c.font = '14px sans-serif'; c.textAlign = 'center';
+    edges.forEach(function (e) {
+      var ts = [0, e.len];
+      d.posts.forEach(function (p) {
+        var t = (p.x - e.a.x) * e.ux + (p.z - e.a.z) * e.uz;
+        var dist = Math.abs((p.x - e.a.x) * e.nx + (p.z - e.a.z) * e.nz);
+        if (t > 0.12 && t < e.len - 0.12 && dist < 0.3) ts.push(t);
+      });
+      ts = ts.sort(function (u, v) { return u - v; })
+        .filter(function (t, i, arr) { return i === 0 || t - arr[i - 1] > 0.15; });
+      if (ts.length < 3) return; /* 只有角柱的邊不重複標總長 */
+      var off = 0.34;
+      c.strokeStyle = ink; c.fillStyle = ink; c.lineWidth = 1;
+      for (var k = 0; k < ts.length - 1; k++) {
+        var p1x = e.a.x + e.ux * ts[k] + e.nx * off, p1z = e.a.z + e.uz * ts[k] + e.nz * off;
+        var p2x = e.a.x + e.ux * ts[k + 1] + e.nx * off, p2z = e.a.z + e.uz * ts[k + 1] + e.nz * off;
+        c.beginPath(); c.moveTo(T.X(p1x), T.Y(p1z)); c.lineTo(T.X(p2x), T.Y(p2z)); c.stroke();
+        var seg = ts[k + 1] - ts[k];
+        if (seg * T.s > 52) {
+          c.fillText(mm(seg), T.X((p1x + p2x) / 2), T.Y((p1z + p2z) / 2) - 4);
+        }
+      }
+    });
+    /* 開口位置：距邊端至開口中心＋開口寬 */
+    d.openings.forEach(function (sp, idx) {
+      var e = edges.filter(function (x) { return x.i === sp.edge; })[0];
+      if (!e) return;
+      var off = 0.62;
+      var ax = e.a.x + e.nx * off, az = e.a.z + e.nz * off;
+      var bx = sp.x + e.nx * off, bz = sp.z + e.nz * off;
+      c.strokeStyle = ink; c.fillStyle = ink; c.lineWidth = 1;
+      c.setLineDash([5, 4]);
+      c.beginPath(); c.moveTo(T.X(ax), T.Y(az)); c.lineTo(T.X(bx), T.Y(bz)); c.stroke();
+      c.setLineDash([]);
+      c.font = 'bold 15px sans-serif';
+      c.fillText('開口' + (idx + 1) + '中心距邊端 ' + mm(sp.t) + '・寬 ' + mm(sp.w),
+        T.X((ax + bx) / 2), T.Y((az + bz) / 2) - 6);
+    });
+    c.restore();
+  }
+
+  function drawElevation(c, d, box, dark) {
+    var ink = dark ? '#e8eef4' : '#111', sub = dark ? '#9fb0c0' : '#555';
+    var totalH = d.H + d.rail;
+    var s = Math.min(box.w / (d.L + 1.6), box.h / (totalH + 0.9));
+    var ox = box.x + box.w / 2, groundY = box.y + box.h - 46;
+    function X(v) { return ox + v * s; }
+    function Y(v) { return groundY - v * s; }
+    c.save();
+    c.strokeStyle = ink; c.fillStyle = ink; c.lineWidth = 2;
+    /* 地面 */
+    c.beginPath(); c.moveTo(box.x + 10, groundY); c.lineTo(box.x + box.w - 10, groundY); c.stroke();
+    c.lineWidth = 1;
+    for (var gx = box.x + 16; gx < box.x + box.w - 20; gx += 26) {
+      c.beginPath(); c.moveTo(gx, groundY); c.lineTo(gx - 10, groundY + 10); c.stroke();
+    }
+    c.font = '15px sans-serif'; c.fillStyle = sub; c.textAlign = 'left';
+    c.fillText('地面', box.x + box.w - 52, groundY + 26);
+    /* 平台面與欄杆 */
+    c.strokeStyle = ink; c.lineWidth = 3;
+    c.beginPath(); c.moveTo(X(-d.L / 2), Y(d.H)); c.lineTo(X(d.L / 2), Y(d.H)); c.stroke();
+    c.lineWidth = 1.6;
+    var rows = Math.max(2, d.railCount || 3);
+    for (var r = 1; r <= rows; r++) {
+      var ry = d.H + d.rail * r / rows;
+      c.beginPath(); c.moveTo(X(-d.L / 2), Y(ry)); c.lineTo(X(d.L / 2), Y(ry)); c.stroke();
+    }
+    var railPosts = Math.max(2, Math.round(d.L / 1) + 1);
+    for (var i = 0; i < railPosts; i++) {
+      var px = -d.L / 2 + d.L * i / (railPosts - 1);
+      c.beginPath(); c.moveTo(X(px), Y(d.H)); c.lineTo(X(px), Y(totalH)); c.stroke();
+    }
+    /* 支柱（投影 x 去重）與 Z 斜撐 */
+    var xs = [];
+    d.posts.forEach(function (p) {
+      if (!xs.some(function (v) { return Math.abs(v - p.x) < 0.12; })) xs.push(p.x);
+    });
+    xs.sort(function (a, b) { return a - b; });
+    c.lineWidth = 2.4;
+    xs.forEach(function (x) {
+      c.beginPath(); c.moveTo(X(x), Y(0)); c.lineTo(X(x), Y(d.H)); c.stroke();
+    });
+    if (d.supMode === 'brace' || d.supMode === 'extlegs') {
+      c.lineWidth = 1.4;
+      var levels = Math.max(1, Math.ceil(d.H / 2));
+      for (var lv = 0; lv < levels; lv++) {
+        var y0 = d.H * lv / levels, y1 = d.H * (lv + 1) / levels;
+        for (var b = 0; b < xs.length - 1; b++) {
+          var flip = (b + lv) % 2 === 0;
+          c.beginPath();
+          c.moveTo(X(flip ? xs[b] : xs[b + 1]), Y(y0));
+          c.lineTo(X(flip ? xs[b + 1] : xs[b]), Y(y1));
+          c.stroke();
+          if (lv > 0) {
+            c.beginPath(); c.moveTo(X(xs[b]), Y(y0)); c.lineTo(X(xs[b + 1]), Y(y0)); c.stroke();
+          }
+        }
+      }
+      c.fillStyle = sub; c.font = '15px sans-serif';
+      c.fillText('Z 形斜撐（三面，梯面不放）', X(d.L / 2) + 14, Y(d.H / 2));
+    }
+    /* 左右邊梯子剖面 */
+    d.openings.forEach(function (sp) {
+      if (sp.side !== 'left' && sp.side !== 'right') return;
+      var dir = sp.side === 'right' ? 1 : -1;
+      var depth = stairDepth(d, sp);
+      var x0 = dir * d.L / 2, x1 = x0 + dir * depth;
+      c.strokeStyle = ink; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(X(x0), Y(d.H)); c.lineTo(X(x1), Y(0)); c.stroke();
+      c.beginPath(); c.moveTo(X(x0), Y(totalH)); c.lineTo(X(x1), Y(d.rail)); c.stroke();
+      var n = Math.max(3, Math.round(d.H / 0.19));
+      c.lineWidth = 1.2;
+      for (var k = 1; k < n; k++) {
+        var f = k / n;
+        c.beginPath();
+        c.moveTo(X(x0 + (x1 - x0) * f) - 12, Y(d.H * (1 - f)));
+        c.lineTo(X(x0 + (x1 - x0) * f) + 12, Y(d.H * (1 - f)));
+        c.stroke();
+      }
+      c.fillStyle = ink; c.font = 'bold 15px sans-serif'; c.textAlign = 'center';
+      c.fillText(sp.stairName, X((x0 + x1) / 2), Y(0) + 30);
+    });
+    dimV(c, Y(d.H), Y(0), X(-d.L / 2) - 44, mm(d.H), ink);
+    dimV(c, Y(totalH), Y(d.H), X(d.L / 2) + 44, '欄杆 ' + mm(d.rail), ink);
+    dimH(c, X(-d.L / 2), X(d.L / 2), groundY + 38, mm(d.L), ink);
+    c.restore();
+  }
+
+  function drawTable(c, d, box, dark, withPrice) {
+    var ink = dark ? '#e8eef4' : '#111';
+    var rows = [];
+    rows.push({ sec: '材料' });
+    d.matRows.forEach(function (r) { rows.push(r); });
+    rows.push({ sub: '材料小計', amt: d.matSub });
+    rows.push({ sec: '工資' });
+    d.wageRows.forEach(function (r) { rows.push(r); });
+    rows.push({ sub: '工資小計', amt: d.wageSub });
+    rows.push({ grand: '總計', amt: d.matSub + d.wageSub });
+    var rh = Math.min(30, box.h / (rows.length + 1));
+    var cols = withPrice
+      ? [0.44, 0.16, 0.09, 0.14, 0.17] : [0.62, 0.2, 0.18];
+    var heads = withPrice ? ['名稱', '數量', '單位', '單價', '總價'] : ['品名', '數量', '單位'];
+    c.save();
+    c.font = 'bold 16px sans-serif';
+    var x = box.x, y = box.y;
+    c.fillStyle = dark ? '#f0b429' : '#e8e8e8';
+    c.fillRect(x, y, box.w, rh);
+    c.fillStyle = dark ? '#141a21' : ink;
+    var cxp = x;
+    heads.forEach(function (h, i) {
+      c.textAlign = i === 0 ? 'left' : 'right';
+      c.fillText(h, i === 0 ? cxp + 8 : cxp + cols[i] * box.w - 8, y + rh - 8);
+      cxp += cols[i] * box.w;
+    });
+    y += rh;
+    rows.forEach(function (r) {
+      if (r.sec) {
+        c.fillStyle = dark ? 'rgba(240,180,41,.16)' : '#f2f2f2';
+        c.fillRect(x, y, box.w, rh);
+        c.fillStyle = dark ? '#f0b429' : ink;
+        c.font = 'bold 16px sans-serif'; c.textAlign = 'left';
+        c.fillText(r.sec, x + 8, y + rh - 8);
+      } else if (r.sub || r.grand) {
+        c.fillStyle = r.grand ? (dark ? '#f0b429' : '#111') : ink;
+        c.font = 'bold 16px sans-serif'; c.textAlign = 'left';
+        c.fillText(r.sub || r.grand, x + 8, y + rh - 8);
+        c.textAlign = 'right';
+        c.fillText(money(r.amt), x + box.w - 8, y + rh - 8);
+      } else {
+        c.fillStyle = ink; c.font = '15px sans-serif';
+        c.textAlign = 'left';
+        var name = r.name;
+        while (c.measureText(name).width > cols[0] * box.w - 14 && name.length > 4) {
+          name = name.slice(0, -2);
+        }
+        c.fillText(name, x + 8, y + rh - 8);
+        c.textAlign = 'right';
+        c.fillText(fmt(r.qty, r.qty < 100 ? 1 : 0), x + (cols[0] + cols[1]) * box.w - 8, y + rh - 8);
+        c.fillText(r.unit, x + (cols[0] + cols[1] + cols[2]) * box.w - 8, y + rh - 8);
+        if (withPrice) {
+          c.fillText(money(r.price), x + (cols[0] + cols[1] + cols[2] + cols[3]) * box.w - 8, y + rh - 8);
+          c.fillText(money(r.qty * r.price), x + box.w - 8, y + rh - 8);
+        }
+      }
+      c.strokeStyle = dark ? 'rgba(255,255,255,.14)' : '#bbb'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(x, y + rh); c.lineTo(x + box.w, y + rh); c.stroke();
+      y += rh;
+    });
+    c.restore();
+    return y;
+  }
+
+  function render() {
+    var d = D(); if (!d || !ctx) return;
+    panel.querySelector('#draw-A').classList.toggle('on', style === 'A');
+    panel.querySelector('#draw-B').classList.toggle('on', style === 'B');
+    var W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    if (style === 'A') {
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#111'; ctx.textAlign = 'left';
+      ctx.font = 'bold 34px sans-serif';
+      ctx.fillText('工作平台出圖｜A 工程圖版', 44, 56);
+      ctx.font = '19px sans-serif'; ctx.fillStyle = '#444';
+      ctx.fillText(specLine(d) + '｜單位 mm（另註 M 者除外）', 44, 88);
+      ctx.fillStyle = '#111'; ctx.font = 'bold 22px sans-serif';
+      ctx.fillText('平面圖（俯視）', 44, 132);
+      var T = drawPlan(ctx, d, { x: 60, y: 140, w: 880, h: 560 }, false);
+      dimH(ctx, T.X(-d.L / 2), T.X(d.L / 2), T.Y(-d.W / 2) - 58, mm(d.L), '#111');
+      dimV(ctx, T.Y(-d.W / 2), T.Y(d.W / 2), T.X(-d.L / 2) - 58, mm(d.W), '#111');
+      drawPlanDims(ctx, d, T, '#333');
+      ctx.fillStyle = '#111'; ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('材料表', 980, 132);
+      drawTable(ctx, d, { x: 980, y: 146, w: 576, h: 554 }, false, true);
+      ctx.fillStyle = '#111'; ctx.font = 'bold 22px sans-serif';
+      ctx.fillText('立面圖（前視）', 44, 748);
+      drawElevation(ctx, d, { x: 60, y: 756, w: 880, h: 330 }, false);
+      ctx.font = '16px sans-serif'; ctx.fillStyle = '#444';
+      var notes = [
+        '支柱：' + d.postLabel + '，共 ' + d.posts.length + ' 支（平面圖 ☒）',
+        '開口：' + (d.openings.length
+          ? d.openings.map(function (o, i) {
+              return '開口' + (i + 1) + ' ' + o.stairName + '（' + o.sideName +
+                '，中心距邊端 ' + mm(o.t) + '，寬 ' + mm(o.w) + '）';
+            }).join('；')
+          : '無開口，欄杆全周封閉'),
+        d.cageN ? '護籠：直爬梯 >2M 加護籠 ' + d.cageN + ' 座，鐵板條 50*6t，箍圈俯視 D 形'
+          : '護籠：無（只有直爬梯且 >2M 才加）',
+        '平台本體全銲接；數量與金額照材料清單即時推算，實際下料依現場與結構計算為準。'
+      ];
+      notes.forEach(function (n, i) { ctx.fillText(n, 980, 790 + i * 34); });
+    } else {
+      ctx.fillStyle = '#0e1622'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#f0b429'; ctx.textAlign = 'left';
+      ctx.font = 'bold 36px sans-serif';
+      ctx.fillText('工作平台出圖｜B 簡報版', 44, 60);
+      ctx.font = '20px sans-serif'; ctx.fillStyle = '#c8d4df';
+      ctx.fillText(specLine(d), 44, 94);
+      if (shotImg) {
+        var bw = 900, bh = 600;
+        var sc = Math.min(bw / shotImg.width, bh / shotImg.height);
+        var iw = shotImg.width * sc, ih = shotImg.height * sc;
+        ctx.fillStyle = '#16222f'; ctx.fillRect(44, 120, bw, bh);
+        ctx.drawImage(shotImg, 44 + (bw - iw) / 2, 120 + (bh - ih) / 2, iw, ih);
+      } else {
+        ctx.fillStyle = '#16222f'; ctx.fillRect(44, 120, 900, 600);
+        ctx.fillStyle = '#9fb0c0'; ctx.font = '20px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('3D 截圖載入中…', 494, 430);
+        ctx.textAlign = 'left';
+      }
+      ctx.fillStyle = '#f0b429'; ctx.font = 'bold 22px sans-serif';
+      ctx.fillText('平面小圖', 44, 766);
+      drawPlan(ctx, d, { x: 44, y: 776, w: 430, h: 300 }, true);
+      ctx.fillStyle = '#f0b429';
+      ctx.fillText('材料金額表', 520, 766);
+      drawTable(ctx, d, { x: 520, y: 776, w: 1036, h: 300 }, true, true);
+      ctx.fillStyle = '#9fb0c0'; ctx.font = '16px sans-serif';
+      ctx.fillText('數量與金額照材料清單即時推算，實際下料依現場與結構計算為準。' +
+        (d.cageN ? '護籠 ' + d.cageN + ' 座（直爬梯 >2M，鐵板條 D 形箍圈）。' : ''),
+        44, 1106);
+    }
+  }
+
+  /* ---------- 匯出 ---------- */
+  function download(blob, name) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }
+  function fileBase() {
+    var d = D();
+    return '工作平台出圖-' + (style === 'A' ? 'A工程圖版' : 'B簡報版') + '-' +
+      fmt(d.L, 1) + 'x' + fmt(d.W, 1) + 'xH' + fmt(d.H, 1);
+  }
+  function exportPDF() {
+    if (!D()) { alert('圖面資料尚未生成，請稍候再試。'); return; }
+    render();
+    var jpeg = canvas.toDataURL('image/jpeg', 0.92);
+    var bin = atob(jpeg.split(',')[1]);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var W = 841.89, H = 595.28; /* A4 橫式 pt */
+    var objs = [];
+    objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objs[2] = '<< /Type /Pages /Kids [3 0 R] /Count 1 >>';
+    objs[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H +
+      '] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>';
+    var content = 'q ' + W + ' 0 0 ' + H + ' 0 0 cm /Im1 Do Q';
+    objs[5] = '<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream';
+    var head = '%PDF-1.4\n', offsets = [0], pos = head.length, parts = [head];
+    function pushObj(n, body, raw) {
+      offsets[n] = pos;
+      var s = n + ' 0 obj\n' + body + '\n';
+      parts.push(s); pos += s.length;
+      if (raw) { parts.push(raw); pos += raw.length; parts.push('\nendstream\n'); pos += 11; }
+      parts.push('endobj\n'); pos += 7;
+    }
+    pushObj(1, objs[1]); pushObj(2, objs[2]); pushObj(3, objs[3]);
+    pushObj(4, '<< /Type /XObject /Subtype /Image /Width ' + canvas.width +
+      ' /Height ' + canvas.height + ' /ColorSpace /DeviceRGB /BitsPerComponent 8' +
+      ' /Filter /DCTDecode /Length ' + bytes.length + ' >>\nstream', bytes);
+    pushObj(5, objs[5]);
+    var xref = 'xref\n0 6\n0000000000 65535 f \n';
+    for (var n = 1; n <= 5; n++) {
+      xref += String(offsets[n]).padStart(10, '0') + ' 00000 n \n';
+    }
+    var trailer = 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + pos + '\n%%EOF';
+    parts.push(xref + trailer);
+    download(new Blob(parts, { type: 'application/pdf' }), fileBase() + '.pdf');
+  }
+
+  function exportDXF() {
+    if (!D()) { alert('圖面資料尚未生成，請稍候再試。'); return; }
+    var d = D(), out = [];
+    function pair(code, val) { out.push(code); out.push(String(val)); }
+    function line(layer, x1, y1, x2, y2) {
+      pair(0, 'LINE'); pair(8, layer);
+      pair(10, x1.toFixed(1)); pair(20, y1.toFixed(1)); pair(30, 0);
+      pair(11, x2.toFixed(1)); pair(21, y2.toFixed(1)); pair(31, 0);
+    }
+    function text(layer, x, y, h, str) {
+      pair(0, 'TEXT'); pair(8, layer);
+      pair(10, x.toFixed(1)); pair(20, y.toFixed(1)); pair(30, 0);
+      pair(40, h); pair(1, str);
+    }
+    pair(0, 'SECTION'); pair(2, 'HEADER');
+    pair(9, '$ACADVER'); pair(1, 'AC1009');
+    pair(9, '$DWGCODEPAGE'); pair(3, 'UTF-8');
+    pair(9, '$INSUNITS'); pair(70, 4); /* mm */
+    pair(0, 'ENDSEC');
+    pair(0, 'SECTION'); pair(2, 'ENTITIES');
+    /* 平面：x 向右、y 向上（後邊在上），單位 mm */
+    function PX(v) { return v * 1000; }
+    function PY(v) { return -v * 1000; }
+    text('TEXT', PX(-d.L / 2), PY(-d.W / 2) + 700, 180,
+      '工作平台平面圖 ' + specLine(d));
+    d.poly.forEach(function (pt, i) {
+      var q = d.poly[(i + 1) % d.poly.length];
+      line('PLAN', PX(pt.x), PY(pt.z), PX(q.x), PY(q.z));
+    });
+    if (d.hole) d.hole.forEach(function (pt, i) {
+      var q = d.hole[(i + 1) % d.hole.length];
+      line('PLAN', PX(pt.x), PY(pt.z), PX(q.x), PY(q.z));
+    });
+    d.posts.forEach(function (p) {
+      var r = 90;
+      line('POST', PX(p.x) - r, PY(p.z) - r, PX(p.x) + r, PY(p.z) - r);
+      line('POST', PX(p.x) + r, PY(p.z) - r, PX(p.x) + r, PY(p.z) + r);
+      line('POST', PX(p.x) + r, PY(p.z) + r, PX(p.x) - r, PY(p.z) + r);
+      line('POST', PX(p.x) - r, PY(p.z) + r, PX(p.x) - r, PY(p.z) - r);
+      line('POST', PX(p.x) - r, PY(p.z) - r, PX(p.x) + r, PY(p.z) + r);
+      line('POST', PX(p.x) + r, PY(p.z) - r, PX(p.x) - r, PY(p.z) + r);
+    });
+    /* 總長寬尺寸 */
+    var dy = PY(-d.W / 2) + 420;
+    line('DIM', PX(-d.L / 2), dy, PX(d.L / 2), dy);
+    text('DIM', -260, dy + 90, 170, mm(d.L));
+    var dx = PX(-d.L / 2) - 420;
+    line('DIM', dx, PY(-d.W / 2), dx, PY(d.W / 2));
+    text('DIM', dx - 620, -80, 170, mm(d.W));
+    /* 支柱間距鏈（每邊） */
+    var cx = 0, cz = 0;
+    d.poly.forEach(function (p) { cx += p.x; cz += p.z; });
+    cx /= d.poly.length; cz /= d.poly.length;
+    for (var i = 0; i < d.poly.length; i++) {
+      var a = d.poly[i], b = d.poly[(i + 1) % d.poly.length];
+      var ex = b.x - a.x, ez = b.z - a.z, len = Math.hypot(ex, ez);
+      if (len < 0.05) continue;
+      var ux = ex / len, uz = ez / len, nx = ez / len, nz = -ex / len;
+      var mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
+      if ((mx + nx - cx) * nx + (mz + nz - cz) * nz < 0) { nx = -nx; nz = -nz; }
+      var ts = [0, len];
+      d.posts.forEach(function (p) {
+        var t = (p.x - a.x) * ux + (p.z - a.z) * uz;
+        var dist = Math.abs((p.x - a.x) * nx + (p.z - a.z) * nz);
+        if (t > 0.12 && t < len - 0.12 && dist < 0.3) ts.push(t);
+      });
+      ts = ts.sort(function (u, v) { return u - v; })
+        .filter(function (t, k, arr) { return k === 0 || t - arr[k - 1] > 0.15; });
+      if (ts.length < 3) continue;
+      for (var k = 0; k < ts.length - 1; k++) {
+        var p1 = { x: a.x + ux * ts[k] + nx * 0.34, z: a.z + uz * ts[k] + nz * 0.34 };
+        var p2 = { x: a.x + ux * ts[k + 1] + nx * 0.34, z: a.z + uz * ts[k + 1] + nz * 0.34 };
+        line('DIM', PX(p1.x), PY(p1.z), PX(p2.x), PY(p2.z));
+        text('DIM', PX((p1.x + p2.x) / 2) - 200, PY((p1.z + p2.z) / 2) + 70, 130,
+          mm(ts[k + 1] - ts[k]));
+      }
+    }
+    /* 開口與梯子 */
+    d.openings.forEach(function (sp, idx) {
+      var depth = stairDepth(d, sp);
+      var ax = sp.x - sp.ux * sp.w / 2, az = sp.z - sp.uz * sp.w / 2;
+      var bx = sp.x + sp.ux * sp.w / 2, bz = sp.z + sp.uz * sp.w / 2;
+      line('OPENING', PX(ax), PY(az), PX(bx), PY(bz));
+      if (sp.stair !== 'none' && sp.stair !== 'spiral') {
+        line('STAIR', PX(ax), PY(az), PX(ax + sp.outward[0] * depth), PY(az + sp.outward[1] * depth));
+        line('STAIR', PX(bx), PY(bz), PX(bx + sp.outward[0] * depth), PY(bz + sp.outward[1] * depth));
+        line('STAIR', PX(ax + sp.outward[0] * depth), PY(az + sp.outward[1] * depth),
+          PX(bx + sp.outward[0] * depth), PY(bz + sp.outward[1] * depth));
+      }
+      if (sp.stair === 'spiral') {
+        pair(0, 'CIRCLE'); pair(8, 'STAIR');
+        pair(10, PX(sp.x + sp.outward[0] * 0.85).toFixed(1));
+        pair(20, PY(sp.z + sp.outward[1] * 0.85).toFixed(1));
+        pair(30, 0); pair(40, 850);
+      }
+      text('TEXT', PX(sp.x + sp.outward[0] * (depth + 0.35)) - 500,
+        PY(sp.z + sp.outward[1] * (depth + 0.35)), 150,
+        '開口' + (idx + 1) + ' ' + sp.stairName + (sp.cage ? '＋護籠' : '') +
+        ' ' + sp.sideName + ' 中心距邊端 ' + mm(sp.t) + ' 寬 ' + mm(sp.w));
+    });
+    /* 立面（前視），置於平面下方 */
+    var baseY = PY(d.W / 2) - 1800;
+    text('TEXT', PX(-d.L / 2), baseY + (d.H + d.rail) * 1000 + 420, 180, '立面圖（前視）');
+    line('ELEV', PX(-d.L / 2) - 300, baseY, PX(d.L / 2) + 300, baseY);
+    line('ELEV', PX(-d.L / 2), baseY + d.H * 1000, PX(d.L / 2), baseY + d.H * 1000);
+    var rows = Math.max(2, d.railCount || 3);
+    for (var r = 1; r <= rows; r++) {
+      var ry = baseY + (d.H + d.rail * r / rows) * 1000;
+      line('ELEV', PX(-d.L / 2), ry, PX(d.L / 2), ry);
+    }
+    var xs = [];
+    d.posts.forEach(function (p) {
+      if (!xs.some(function (v) { return Math.abs(v - p.x) < 0.12; })) xs.push(p.x);
+    });
+    xs.sort(function (u, v) { return u - v; });
+    xs.forEach(function (x) {
+      line('ELEV', PX(x), baseY, PX(x), baseY + d.H * 1000);
+    });
+    if (d.supMode === 'brace' || d.supMode === 'extlegs') {
+      var levels = Math.max(1, Math.ceil(d.H / 2));
+      for (var lv = 0; lv < levels; lv++) {
+        var y0 = baseY + d.H * 1000 * lv / levels;
+        var y1 = baseY + d.H * 1000 * (lv + 1) / levels;
+        for (var b2 = 0; b2 < xs.length - 1; b2++) {
+          var flip = (b2 + lv) % 2 === 0;
+          line('ELEV', PX(flip ? xs[b2] : xs[b2 + 1]), y0,
+            PX(flip ? xs[b2 + 1] : xs[b2]), y1);
+        }
+      }
+    }
+    line('DIM', PX(-d.L / 2) - 420, baseY, PX(-d.L / 2) - 420, baseY + d.H * 1000);
+    text('DIM', PX(-d.L / 2) - 1050, baseY + d.H * 500, 170, mm(d.H));
+    text('DIM', PX(d.L / 2) + 180, baseY + (d.H + d.rail / 2) * 1000, 150,
+      '欄杆 ' + mm(d.rail));
+    /* 材料表文字（右側） */
+    var tx = PX(d.L / 2) + 1600, ty = PY(-d.W / 2) + 420;
+    text('TEXT', tx, ty, 190, '材料表'); ty -= 340;
+    function tableText(title, rows2, sub) {
+      text('TEXT', tx, ty, 160, title); ty -= 300;
+      rows2.forEach(function (r) {
+        text('TEXT', tx, ty, 140,
+          r.name + '  ' + fmt(r.qty, r.qty < 100 ? 1 : 0) + ' ' + r.unit +
+          '  @' + money(r.price) + '  =' + money(r.qty * r.price));
+        ty -= 260;
+      });
+      text('TEXT', tx, ty, 150, title + '小計 ' + money(sub)); ty -= 340;
+    }
+    tableText('材料', d.matRows, d.matSub);
+    tableText('工資', d.wageRows, d.wageSub);
+    text('TEXT', tx, ty, 180, '總計 ' + money(d.matSub + d.wageSub));
+    pair(0, 'ENDSEC');
+    pair(0, 'EOF');
+    download(new Blob([out.join('\n') + '\n'], { type: 'application/dxf' }),
+      fileBase() + '.dxf');
+  }
+
+  /* 最小 xlsx（stored zip + inlineStr） */
+  var CRC_TABLE = null;
+  function crc32(bytes) {
+    if (!CRC_TABLE) {
+      CRC_TABLE = [];
+      for (var n = 0; n < 256; n++) {
+        var c = n;
+        for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+        CRC_TABLE[n] = c >>> 0;
+      }
+    }
+    var crc = 0xFFFFFFFF;
+    for (var i = 0; i < bytes.length; i++) {
+      crc = CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+  function zipStored(files) {
+    var enc = new TextEncoder(), parts = [], central = [], offset = 0;
+    files.forEach(function (f) {
+      var name = enc.encode(f.name), data = enc.encode(f.data);
+      var crc = crc32(data);
+      var head = new DataView(new ArrayBuffer(30));
+      head.setUint32(0, 0x04034b50, true);
+      head.setUint16(4, 20, true);
+      head.setUint16(6, 0x0800, true); /* UTF-8 */
+      head.setUint16(8, 0, true);
+      head.setUint32(14, crc, true);
+      head.setUint32(18, data.length, true);
+      head.setUint32(22, data.length, true);
+      head.setUint16(26, name.length, true);
+      parts.push(new Uint8Array(head.buffer), name, data);
+      var cen = new DataView(new ArrayBuffer(46));
+      cen.setUint32(0, 0x02014b50, true);
+      cen.setUint16(4, 20, true); cen.setUint16(6, 20, true);
+      cen.setUint16(8, 0x0800, true);
+      cen.setUint32(16, crc, true);
+      cen.setUint32(20, data.length, true);
+      cen.setUint32(24, data.length, true);
+      cen.setUint16(28, name.length, true);
+      cen.setUint32(42, offset, true);
+      central.push(new Uint8Array(cen.buffer), name);
+      offset += 30 + name.length + data.length;
+    });
+    var cenSize = central.reduce(function (a, b) { return a + b.length; }, 0);
+    var end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, files.length, true);
+    end.setUint16(10, files.length, true);
+    end.setUint32(12, cenSize, true);
+    end.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [new Uint8Array(end.buffer)]),
+      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+  function exportXLSX() {
+    if (!D()) { alert('圖面資料尚未生成，請稍候再試。'); return; }
+    var d = D();
+    var rows = [];
+    rows.push(['工作平台材料表']);
+    rows.push([specLine(d)]);
+    rows.push(['支柱', d.postLabel + '，共 ' + d.posts.length + ' 支']);
+    rows.push(['開口', d.openings.length
+      ? d.openings.map(function (o, i) {
+          return '開口' + (i + 1) + ' ' + o.stairName + '（' + o.sideName +
+            '，中心距邊端 ' + mm(o.t) + 'mm，寬 ' + mm(o.w) + 'mm）';
+        }).join('；') : '無開口']);
+    rows.push([]);
+    rows.push(['項目', '名稱', '數量', '單位', '單價', '總價', '備註']);
+    var no = 1;
+    function section(title, list, sub) {
+      rows.push([title]);
+      list.forEach(function (r) {
+        rows.push([no++, r.name, Math.round(r.qty * 10) / 10, r.unit, r.price,
+          Math.round(r.qty * r.price), r.rmk || '']);
+      });
+      rows.push(['', title + '小計', '', '', '', Math.round(sub), '']);
+    }
+    section('材料', d.matRows, d.matSub);
+    section('工資', d.wageRows, d.wageSub);
+    rows.push(['', '總計', '', '', '', Math.round(d.matSub + d.wageSub), '']);
+    rows.push([]);
+    rows.push(['數量與金額照材料清單即時推算，實際下料依現場與結構計算為準。' +
+      (d.cageN ? '護籠 ' + d.cageN + ' 座（直爬梯 >2M，鐵板條 50*6t）。' : '')]);
+    function colName(i) {
+      var s = '';
+      i++;
+      while (i > 0) { var m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = (i - 1 - m) / 26; }
+      return s;
+    }
+    var sheetRows = rows.map(function (r, ri) {
+      var cells = r.map(function (v, ci) {
+        if (v === '' || v == null) return '';
+        var ref = colName(ci) + (ri + 1);
+        return typeof v === 'number'
+          ? '<c r="' + ref + '"><v>' + v + '</v></c>'
+          : '<c r="' + ref + '" t="inlineStr"><is><t>' + esc(v) + '</t></is></c>';
+      }).join('');
+      return '<row r="' + (ri + 1) + '">' + cells + '</row>';
+    }).join('');
+    var sheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<cols><col min="1" max="1" width="8"/><col min="2" max="2" width="34"/>' +
+      '<col min="3" max="3" width="12"/><col min="4" max="4" width="8"/>' +
+      '<col min="5" max="6" width="14"/><col min="7" max="7" width="52"/></cols>' +
+      '<sheetData>' + sheetRows + '</sheetData></worksheet>';
+    var files = [
+      { name: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>' },
+      { name: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { name: 'xl/workbook.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        '<sheets><sheet name="材料表" sheetId="1" r:id="rId1"/></sheets></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>' },
+      { name: 'xl/worksheets/sheet1.xml', data: sheet }
+    ];
+    download(zipStored(files), fileBase() + '-材料表.xlsx');
+  }
+
+  var drawBtn = document.getElementById('btn-draw');
+  if (drawBtn) drawBtn.addEventListener('click', open);
+  window.__drawOpen = open;
+  window.__drawRender = render;
+  window.__drawExports = { pdf: exportPDF, dxf: exportDXF, xlsx: exportXLSX, setStyle: setStyle };
+})();
+
 </script>
 <script>
 if ('serviceWorker' in navigator) {

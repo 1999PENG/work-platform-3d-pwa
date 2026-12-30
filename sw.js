@@ -1,4 +1,4 @@
-const CACHE = 'work-platform-3d-v1';
+const CACHE = 'work-platform-3d-v2';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
